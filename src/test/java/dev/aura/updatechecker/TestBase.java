@@ -3,6 +3,7 @@ package dev.aura.updatechecker;
 import dev.aura.lib.messagestranslator.MessagesTranslator;
 import dev.aura.lib.messagestranslator.unittesthelper.UnitTestMessagesTranslator;
 import dev.aura.updatechecker.config.Config;
+import dev.aura.updatechecker.checker.OreAPI;
 import org.bstats.sponge.Metrics2;
 import org.junit.BeforeClass;
 import org.mockito.Mockito;
@@ -27,6 +28,8 @@ public class TestBase {
       instance.logger = DEFAULT_LOGGER;
       instance.config = DEFAULT_CONFIG;
       instance.translator = DEFAULT_TRANSLATOR;
+      // Ensure OreAPI uses a stable Sponge API major version during unit tests
+      OreAPI.setSpongeApiMajorVersion("7");
     }
   }
 }

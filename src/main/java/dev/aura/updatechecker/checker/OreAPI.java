@@ -36,6 +36,8 @@ import javax.net.ssl.HttpsURLConnection;
 import lombok.Cleanup;
 import lombok.experimental.UtilityClass;
 import org.slf4j.Logger;
+import org.spongepowered.api.Sponge;
+import org.spongepowered.api.Platform;
 import org.spongepowered.api.plugin.PluginContainer;
 
 @UtilityClass
@@ -47,6 +49,7 @@ public class OreAPI {
 
   private static final AtomicInteger errorCounter = new AtomicInteger(0);
   private static final Gson gson = new Gson();
+  private static volatile String spongeApiMajorVersion = null;
 
   @VisibleForTesting static String authHeader = null;
 
@@ -56,6 +59,16 @@ public class OreAPI {
 
   public static void resetErrorCounter() {
     errorCounter.set(0);
+  }
+
+  @VisibleForTesting
+  public static void setSpongeApiMajorVersion(String version) {
+    spongeApiMajorVersion = version;
+  }
+
+  @VisibleForTesting
+  public static void resetSpongeApiMajorVersion() {
+    spongeApiMajorVersion = null;
   }
 
   public static boolean authenticate() {
@@ -98,6 +111,33 @@ public class OreAPI {
 
     return false;
   }
+  
+  private static String getSpongeMajorVersion() {
+    if (spongeApiMajorVersion == null || spongeApiMajorVersion.equals("0")) {
+      synchronized (OreAPI.class) {
+        /*
+        Platform platform = Sponge.getPlatform();
+        PluginContainer container = platform.getContainer(Platform.Component.API);
+        String version = container.getVersion();
+        
+        spongeApiMajorVersion = Sponge
+                                  .getPlatform()
+                                  .getContainer(Platform.Component.API)
+                                  .getVersion()
+                                  .orElse("0")
+                                  .split("\\.")[0];
+        */
+        
+        Platform platform = Sponge.getPlatform();
+        PluginContainer container = platform.getContainer(Platform.Component.API);
+        String version = container.getVersion().orElse("0");
+        
+        spongeApiMajorVersion = version.split("\\.")[0];
+      }
+    }
+    
+    return spongeApiMajorVersion;
+  }
 
   public static boolean isOnOre(PluginContainer plugin) {
     try {
@@ -136,7 +176,9 @@ public class OreAPI {
                       .getAsJsonArray()
                       .spliterator(),
                   false)
-              .map(el -> el.getAsJsonObject().get("version").getAsString())
+              .map(JsonElement::getAsJsonObject)
+              .filter(obj -> matchesSpongeVersion(obj.getAsJsonArray("tags"), getSpongeMajorVersion()))
+              .map(obj -> obj.get("version").getAsString())
               .map(Version::new)
               .max(Comparator.naturalOrder());
 
@@ -172,18 +214,44 @@ public class OreAPI {
           return Optional.empty();
         }
 
-        final JsonArray versions =
+        final JsonObject rootObj =
             gson.fromJson(
-                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8),
-                    JsonObject.class)
-                .get("result")
-                .getAsJsonArray();
+                new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8),
+                JsonObject.class);
 
-        for (JsonElement version : versions) {
-          final Instant instant =
-              Instant.parse(version.getAsJsonObject().get("created_at").getAsString());
+        if (rootObj == null || !rootObj.has("result") || rootObj.get("result").isJsonNull()) {
+          return Optional.empty();
+        }
+
+        final JsonArray versions = rootObj.get("result").getAsJsonArray();
+
+        for (JsonElement versionElement : versions) {
+          JsonObject versionObj = null;
+          try {
+            versionObj = versionElement.getAsJsonObject();
+          } catch (NullPointerException e) {
+            logWarn(
+                "Malformed version entry while parsing versions: " + String.valueOf(versionElement),
+                e);
+            throw e;
+          }
+
+          // Defensive checks: skip malformed entries
+          if (versionObj == null
+              || versionObj.get("created_at") == null
+              || versionObj.get("created_at").isJsonNull()
+              || versionObj.get("name") == null
+              || versionObj.get("name").isJsonNull()) {
+            continue;
+          }
+
+          if (!matchesSpongeVersion(versionObj.getAsJsonArray("tags"), getSpongeMajorVersion())) {
+            continue;
+          }
+
+          final Instant instant = Instant.parse(versionObj.get("created_at").getAsString());
           final Version pluginVersion =
-              new Version(version.getAsJsonObject().get("name").getAsString());
+              new Version(versionObj.get("name").getAsString());
 
           allVersions.put(instant, pluginVersion);
         }
@@ -232,6 +300,26 @@ public class OreAPI {
     }
 
     return Optional.of(new PluginVersionInfo(plugin, recommendedVersion.get(), allVersions.get()));
+  }
+
+  private static boolean matchesSpongeVersion(JsonArray tags, String majorVersion) {
+    if (tags == null || tags.isJsonNull()) {
+      return false;
+    }
+
+    for (JsonElement tagElement : tags) {
+      JsonObject tag = tagElement.getAsJsonObject();
+      if (tag.has("name") && "Sponge".equals(tag.get("name").getAsString())) {
+        if (tag.has("data") && !tag.get("data").isJsonNull()) {
+          String spongeData = tag.get("data").getAsString();
+          if (spongeData.split("\\.")[0].equals(majorVersion)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
   }
 
   private static HttpsURLConnection getConnectionForCall(String call)
